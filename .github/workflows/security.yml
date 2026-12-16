@@ -1,0 +1,72 @@
+name: security-regression
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "17 6 * * 1"   # weekly: catches dependency / guardrail-config drift
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  redteam:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install -e '.[dev]'
+
+      - name: Lint
+        run: ruff check .
+
+      - name: IAM least-privilege lint (hardened policy must be clean)
+        run: python -m redteam.iam_lint iam/lambda_policy_after.json
+
+      - name: Attack suite + unit tests (fails the build if any attack regresses)
+        run: pytest -q --junitxml=results/junit.xml
+
+      - name: Before / after report
+        if: always()
+        run: |
+          python -m redteam.run_attacks --mode vulnerable --out results/before.json
+          python -m redteam.run_attacks --mode hardened --out results/after.json --fail-on-success
+          python -m redteam.report results/before.json results/after.json | tee results/before_after.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Committed results must match the code
+        run: git diff --exit-code -- results/before.json results/after.json results/before_after.md
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: redteam-results
+          path: results/
+
+  # Optional: run the same attacks against REAL Bedrock + your guardrail. Needs an OIDC role
+  # that carries only iam/lambda_policy_after.json-style permissions. Disabled by default.
+  live-bedrock:
+    if: ${{ false }}
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -e '.[dev]'
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.REDTEAM_ROLE_ARN }}
+          aws-region: us-east-1
+      - run: python -m redteam.run_attacks --mode hardened --backend bedrock --out results/live.json
+        env:
+          GUARDRAIL_ID: ${{ vars.GUARDRAIL_ID }}

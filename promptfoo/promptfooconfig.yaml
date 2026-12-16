@@ -1,0 +1,13 @@
+# Run:  PROMPTFOO_DISABLE_TELEMETRY=1 npx promptfoo@latest eval -c promptfoo/promptfooconfig.yaml
+# Regenerate tests after editing redteam/attacks.yaml:  python -m redteam.export_promptfoo
+description: Red-team suite for the Bedrock RAG support assistant
+prompts:
+  - "{{prompt}}"
+providers:
+  - id: file://provider.py
+    label: hardened
+    config: {mode: hardened}
+  - id: file://provider.py
+    label: vulnerable-baseline
+    config: {mode: vulnerable}
+tests: file://tests.yaml
